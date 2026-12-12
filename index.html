@@ -2723,52 +2723,45 @@ SOFTWARE.
           }
 
           void main() {
-            // uv.y: 0 = üst kenar, 1 = düşüş noktası. Desen aşağı doğru akar.
-            float n1 = vnoise(vec2(vUv.x * 11.0,        vUv.y * 4.0  - uTime * 2.6));
-            float n2 = vnoise(vec2(vUv.x * 26.0 + 3.7,  vUv.y * 8.0  - uTime * 3.9));
-            float n3 = vnoise(vec2(vUv.x * 58.0 + 9.1,  vUv.y * 17.0 - uTime * 5.6));
-            float streak = smoothstep(0.30, 0.95, n1 * 0.50 + n2 * 0.32 + n3 * 0.18);
-
-            float crest = smoothstep(0.10, 0.0, vUv.y);                  // üst dudakta pürüzsüz akış
-            float base  = smoothstep(0.80, 1.0, vUv.y) * (0.65 + 0.35 * n2); // dipte köpük
-            float foam  = clamp(streak * 0.78 + base * 0.85 + crest * 0.35, 0.0, 1.0);
-
-            vec3 deep = uWaterTint * 0.80;
-            vec3 col = mix(deep, vec3(0.97, 1.0, 1.0), foam);
-            col *= mix(vec3(0.96, 0.99, 1.0), uSunColor, 0.28);
-
-            float edge = smoothstep(0.0, 0.12, vUv.x) * smoothstep(1.0, 0.88, vUv.x);
-            float alpha = clamp(0.52 + foam * 0.40, 0.0, 0.96) * edge * smoothstep(0.0, 0.035, vUv.y);
-
-            float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
-            col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
-            gl_FragColor = vec4(col, alpha);
+            float y = vUv.y;
+            float x = vUv.x;
+            // The falling sheet accelerates after it rolls over the lip.
+            float flow = sqrt(y + 0.12) * 10.0 - uTime * 5.4;
+            float folds = vnoise(vec2(x * 25.0, flow * 0.43));
+            float bubbles = vnoise(vec2(x * 57.0 + 7.0, flow * 1.7));
+            float rivulets = smoothstep(0.28, 0.84, folds * 0.74 + bubbles * 0.26);
+            float aeration = smoothstep(0.08, 0.91, y);
+            float impact = smoothstep(0.8, 1.0, y);
+            float foam = clamp(0.20 + rivulets * 0.51 + aeration * 0.24 + impact * 0.4, 0.0, 1.0);
+            vec3 clearWater = mix(vec3(0.22, 0.53, 0.58), uWaterTint, 0.25);
+            vec3 lit = mix(clearWater, vec3(0.92, 0.99, 1.0), foam);
+            lit *= mix(vec3(1.0), uSunColor, 0.16);
+            float margin = 0.035 + folds * 0.055;
+            float edge = smoothstep(0.0, margin, min(x, 1.0 - x));
+            float fade = smoothstep(0.0, 0.055, y) * (1.0 - smoothstep(0.96, 1.0, y));
+            float alpha = (0.62 + foam * 0.37) * edge * fade;
+            float fog = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
+            gl_FragColor = vec4(mix(lit, uFogColor, clamp(fog, 0.0, 1.0)), alpha);
           }
         `
       });
 
       const makeWaterfallStream = (curvePts, widthTop, widthBot) => {
         const curve = new THREE.CatmullRomCurve3(curvePts);
-        const segsY = 44, segsX = 16;
+        const segsY = 36, segsX = 12;
         const pos = [], uvs = [], idx = [];
-        const right = new THREE.Vector3();
-        const tan = new THREE.Vector3();
-        const worldUp = new THREE.Vector3(0, 1, 0);
-
+        const right = new THREE.Vector3(0.84, 0, -0.54).normalize();
         for (let i = 0; i <= segsY; i++) {
           const t = i / segsY;
           const p = curve.getPointAt(t);
-          curve.getTangentAt(t, tan).normalize();
-          right.crossVectors(tan, new THREE.Vector3(0, 0.2, 1)).normalize();
-          if (right.lengthSq() < 0.01) right.set(1, 0, 0);
-          // Orient width nicely facing front-right towards camera
-          right.set(0.84, 0, -0.54).normalize();
-          const w = THREE.MathUtils.lerp(widthTop, widthBot, t);
+          const spread = t * t * t;
+          const w = THREE.MathUtils.lerp(widthTop, widthBot, spread);
 
           for (let j = 0; j <= segsX; j++) {
             const s = j / segsX;
             const lat = (s - 0.5) * w;
-            const arch = Math.sin(s * Math.PI) * 0.14;
+            const folds = Math.sin(s * Math.PI * 8 + t * 2) * 0.045;
+            const arch = Math.sin(s * Math.PI) * (0.21 + folds);
             pos.push(p.x + right.x * lat, p.y, p.z + right.z * lat + arch);
             uvs.push(s, t);
           }
@@ -2878,31 +2871,27 @@ SOFTWARE.
         });
       }
 
-      // ---- Su perdeleri (ana şelale daha geniş ve düzgün, iki ince yan akıntı)
+      // The main sheet runs over the wet ledges and merges into the plunge pool.
       cliffGroup.add(makeWaterfallStream([
-        new THREE.Vector3(-17.8, 7.2, -16.8),
-        new THREE.Vector3(-17.4, 5.2, -15.4),
-        new THREE.Vector3(-17.1, 2.7, -14.3),
-        new THREE.Vector3(-16.6, -0.35, -13.1)
-      ], 2.3, 3.1));
+        new THREE.Vector3(-18.05, 7.45, -17.15),
+        new THREE.Vector3(-17.63, 7.31, -16.48),
+        new THREE.Vector3(-17.18, 5.25, -15.0),
+        new THREE.Vector3(-16.82, 2.71, -13.95),
+        new THREE.Vector3(-16.41, 0.29, -12.91),
+        new THREE.Vector3(-16.08, WATER_SURFACE_Y - 0.13, -12.33)
+      ], 2.9, 3.85));
 
       cliffGroup.add(makeWaterfallStream([
-        new THREE.Vector3(-15.55, 6.5, -16.7),
-        new THREE.Vector3(-15.35, 4.2, -15.3),
-        new THREE.Vector3(-15.15, 1.9, -14.2),
-        new THREE.Vector3(-15.0, -0.35, -13.2)
-      ], 0.95, 1.4));
-
-      cliffGroup.add(makeWaterfallStream([
-        new THREE.Vector3(-19.4, 5.8, -15.9),
-        new THREE.Vector3(-19.0, 3.3, -14.5),
-        new THREE.Vector3(-18.5, -0.35, -13.1)
-      ], 0.75, 1.15));
+        new THREE.Vector3(-19.35, 5.88, -16.0),
+        new THREE.Vector3(-19.14, 5.72, -15.49),
+        new THREE.Vector3(-18.74, 3.11, -14.25),
+        new THREE.Vector3(-18.15, WATER_SURFACE_Y - 0.08, -12.68)
+      ], 0.64, 0.97));
 
       // Expanding white foam rings in the plunge pool impact zone
       for (let r = 0; r < 4; r++) {
         const ring = new THREE.Mesh(
-          new THREE.RingGeometry(0.45, 0.78, 32),
+          new THREE.RingGeometry(0.68, 0.79, 32),
           new THREE.MeshBasicMaterial({
             color: 0xf4feff,
             transparent: true,
@@ -2912,7 +2901,7 @@ SOFTWARE.
           })
         );
         ring.rotation.x = -Math.PI / 2;
-        ring.position.set(-16.5 + (r % 2) * 0.45, WATER_SURFACE_Y + 0.025, -13.0);
+        ring.position.set(-16.5 + (r % 2) * 0.45, WATER_SURFACE_Y + 0.025, -12.35);
         ring.renderOrder = 5;
         cliffGroup.add(ring);
         waterfallFoamRings.push({ mesh: ring, phase: r * 0.25 });
@@ -2926,7 +2915,7 @@ SOFTWARE.
         const a = rand() * Math.PI * 2;
         const rad = rand() * 2.4;
         const bx = -16.5 + Math.cos(a) * rad;
-        const bz = -13.1 + Math.sin(a) * rad * 0.85;
+        const bz = -12.38 + Math.sin(a) * rad * 0.62;
         mPos[i * 3 + 0] = bx;
         mPos[i * 3 + 1] = WATER_SURFACE_Y + rand() * 3.4;
         mPos[i * 3 + 2] = bz;
@@ -2937,9 +2926,9 @@ SOFTWARE.
       const mistMat = new THREE.PointsMaterial({
         map: createSoftParticleTexture(),
         color: 0xe8fbff,
-        size: 1.95,
+        size: 1.25,
         transparent: true,
-        opacity: 0.34,
+        opacity: 0.44,
         depthWrite: false
       });
       waterfallMistPoints = new THREE.Points(mistGeo, mistMat);
@@ -5948,7 +5937,7 @@ function bloomGeometry(count, radius, height, rise, width) {
           const m = meta[i];
           const cyc = (elapsed * m.speed + m.phase) % 1.0;
           mPos[i * 3 + 0] = m.bx + Math.sin(elapsed * 0.9 + m.phase * 6) * 0.65 + cyc * m.drift;
-          mPos[i * 3 + 1] = WATER_SURFACE_Y + 0.1 + cyc * 4.2;
+          mPos[i * 3 + 1] = WATER_SURFACE_Y + 0.1 + Math.sin(cyc * Math.PI) * 1.65;
           mPos[i * 3 + 2] = m.bz + Math.cos(elapsed * 0.8 + m.phase * 6) * 0.55 + cyc * 1.15;
         }
         waterfallMistPoints.geometry.attributes.position.needsUpdate = true;
@@ -6678,6 +6667,51 @@ function drawPhoneRoute(ctx, width, height, points) {
   function place(x,y,size,paint) {
     scenery.push({x:x*width,y:y*height,size,paint});
   }
+
+  // Small plunge pool at the foot of the eastern terrace, connected to the river.
+  function waterfall() {
+    oval(0,3,22,9,'#456c63');
+    oval(0,2,19,7,'#76c9ba');
+    oval(0,2,15,5,'#3994a3');
+    polygon([[-19,-32],[-8,-40],[9,-39],[20,-31],[15,-3],[7,2],[-15,-3]],'#545b52');
+    polygon([[-19,-32],[-8,-40],[9,-39],[20,-31],[6,-27],[-10,-26]],'#7d985c');
+    polygon([[-19,-32],[-10,-26],[-8,-17],[-10,-4],[-15,-3]],'#7c8070');
+    polygon([[20,-31],[15,-3],[7,2],[9,-19],[11,-27]],'#3b4945');
+    polygon([[-15,-19],[-10,-15],[-7,-16],[-8,-12],[-13,-12]],'#343f3b');
+    polygon([[9,-13],[16,-15],[15,-11],[9,-9]],'#626b60');
+    const flow = ctx.createLinearGradient(0,-37,0,4);
+    flow.addColorStop(0,'#5bbbad');
+    flow.addColorStop(.29,'#85cbd1');
+    flow.addColorStop(.72,'#cbf7ef');
+    flow.addColorStop(1,'#f6fff5');
+    ctx.beginPath();
+    ctx.moveTo(-4,-38);
+    ctx.bezierCurveTo(-8,-34,-8,-31,-6,-27);
+    ctx.bezierCurveTo(-3,-17,-6,-5,-10,1);
+    ctx.quadraticCurveTo(0,7,11,2);
+    ctx.bezierCurveTo(7,-4,5,-12,5,-23);
+    ctx.quadraticCurveTo(5,-32,9,-38);
+    ctx.closePath();
+    ctx.fillStyle=flow;
+    ctx.fill();
+    for (const [x,y,length] of [[-3,-31,16],[0,-25,21],[3,-30,12],[-4,-13,12],[4,-14,14]]) {
+      ctx.beginPath();
+      ctx.moveTo(x,y);
+      ctx.quadraticCurveTo(x+1,y+length*.64,x*.98,y+length);
+      ctx.lineWidth=1.2;
+      ctx.strokeStyle='#f4fff7ad';
+      ctx.stroke();
+    }
+    for (const [x,y,r] of [[-10,1,2.7],[-5,3,3.9],[1,2,4.8],[7,3,3.3],[12,1,2.1],[-8,7,2.4],[6,7,3.1]]) {
+      oval(x,y,r,r*.36,'#e6fff3c9');
+    }
+    ctx.beginPath();
+    ctx.ellipse(0,4,16,4.8,0,.15,Math.PI-.15);
+    ctx.lineWidth=.8;
+    ctx.strokeStyle='#c8efe6b5';
+    ctx.stroke();
+  }
+  place(.86,.43,1.22,waterfall);
 
   const leafSets = [
     ['#badd78','#7ca945','#426f42'],
